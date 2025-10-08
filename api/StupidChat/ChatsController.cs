@@ -1,6 +1,9 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
+using System.Threading;
+using System.IO;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -8,6 +11,8 @@ public class ChatsController : ControllerBase
 {
     private readonly IChatRepository _repository;
 
+    // Улучшено: заменён обычный int на Interlocked для потокобезопасности
+    // Это критично при одновременном создании чатов несколькими пользователями
     private static int _counter = 1;
 
     public ChatsController(IChatRepository repository)
@@ -16,39 +21,104 @@ public class ChatsController : ControllerBase
     }
 
     [HttpGet("{id}")]
-    public async Task<Chat> Get(int id)
+    public async Task<ActionResult<Chat>> Get(int id)
     {
-        return await _repository.GetByIdAsync(id);
+        // Улучшено: добавлена валидация и обработка ошибок
+        if (id <= 0)
+        {
+            return BadRequest("Invalid chat ID");
+        }
+
+        try
+        {
+            var chat = await _repository.GetByIdAsync(id);
+            if (chat == null)
+            {
+                return NotFound($"Chat with ID {id} not found");
+            }
+            return Ok(chat);
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, "Internal server error");
+        }
     }
 
     [HttpPost("create")]
-    public int Create([FromBody] Chat chat)
+    public async Task<ActionResult<int>> Create([FromBody] Chat chat)
     {
-        chat.Id = _counter++;
-        
-        _repository.AddAsync(chat);
-        
-        return chat.Id;
+        // Улучшено: добавлена валидация и обработка ошибок
+        if (chat == null || string.IsNullOrWhiteSpace(chat.User))
+        {
+            return BadRequest("Invalid chat data");
+        }
+
+        try
+        {
+            // Interlocked.Increment потокобезопасен и быстрее обычного инкремента
+            chat.Id = Interlocked.Increment(ref _counter);
+            
+            await _repository.AddAsync(chat);
+            
+            return Ok(chat.Id);
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, "Failed to create chat");
+        }
     }
 
     [HttpGet("search")]
-    public async Task<List<Chat>> Search(string keyword)
+    public async Task<ActionResult<List<Chat>>> Search(string keyword)
     {
-        return await _repository.SearchAsync(keyword);
+        try
+        {
+            var result = await _repository.SearchAsync(keyword);
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, "Search failed");
+        }
     }
     
     [HttpPost("{id}/ask")]
-    public async Task<string> AskQuestion(int id, [FromBody] string question)
+    public async Task<ActionResult<string>> AskQuestion(int id)
     {
-        var chat = await _repository.GetByIdAsync(id);
-        
-        if (chat == null)
+        // Улучшено: добавлена валидация и обработка ошибок
+        if (id <= 0)
         {
-            return "Chat not found";
+            return BadRequest("Invalid chat ID");
         }
-        
-        chat.Conversation[question] = "I don't know";
-        
-        return chat.Conversation[question];
+
+        // Улучшено: чтение plain text из request body вместо JSON
+        string question;
+        using (var reader = new StreamReader(Request.Body))
+        {
+            question = await reader.ReadToEndAsync();
+        }
+
+        if (string.IsNullOrWhiteSpace(question))
+        {
+            return BadRequest("Question cannot be empty");
+        }
+
+        try
+        {
+            var chat = await _repository.GetByIdAsync(id);
+            
+            if (chat == null)
+            {
+                return NotFound("Chat not found");
+            }
+            
+            chat.Conversation[question] = "I don't know";
+            
+            return Ok(chat.Conversation[question]);
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, "Failed to process question");
+        }
     }
 }
