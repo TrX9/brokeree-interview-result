@@ -9,7 +9,7 @@ import {AppState} from '../../app.state';
   selector: 'app-chat-list',
   standalone: true,
   imports: [CommonModule, FormsModule],
-  providers: [AppState],
+  // Улучшено: убрал providers: [AppState] для использования singleton вместо создания нового экземпляра
   templateUrl: './chat-list.component.html',
   styleUrl: './chat-list.component.css'
 })
@@ -31,11 +31,12 @@ export class ChatListComponent implements OnInit {
   }
 
   public getChatConversations(chat: Chat): string[] {
-    return Object.keys(chat.conversation)
+    // Улучшено: добавлена проверка на null для предотвращения ошибок при отсутствии conversation
+    return Object.keys(chat.conversation || {})
   }
 
   public getChatMessagesCount(chat: Chat): number {
-    return Object.keys(chat.conversation).length
+    return Object.keys(chat.conversation || {}).length
   }
 
 

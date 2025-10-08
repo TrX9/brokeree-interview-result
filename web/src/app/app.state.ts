@@ -1,13 +1,15 @@
-import {BehaviorSubject, map} from "rxjs";
+import {BehaviorSubject, map, takeUntil, Subject, finalize} from "rxjs";
 import {Chat} from "./models/chat.interface";
 import {ChatService} from "./services/chat.service";
-import {Injectable} from "@angular/core";
+import {Injectable, OnDestroy} from "@angular/core";
 import {Router} from "@angular/router";
 
 @Injectable({
   providedIn: 'root'
 })
-export class AppState {
+export class AppState implements OnDestroy {
+  // Улучшено: добавлен Subject для управления подписками и предотвращения утечек памяти
+  private destroy$ = new Subject<void>();
   constructor(
     private chatService: ChatService,
     private router: Router,
@@ -40,15 +42,19 @@ export class AppState {
   public searchChats(keyword?: string): void {
     this.error$.next(null);
     this.loading$.next(true);
-    this.chatService.searchChats(keyword || '').subscribe({
+    
+    // Улучшено: добавлен takeUntil для автоматической отписки и предотвращения утечек памяти
+    this.chatService.searchChats(keyword || '').pipe(
+      takeUntil(this.destroy$),
+      finalize(() => {
+        this.loading$.next(false);
+      })
+    ).subscribe({
       next: (chats) => {
         this.chats$.next(chats);
       },
       error: (error) => {
-        this.error$.next(error.message);
-      },
-      complete: () => {
-        this.loading$.next(false);
+        this.error$.next(error.message || 'Search failed');
       }
     });
   }
@@ -56,16 +62,20 @@ export class AppState {
   public initChat(id: number): void {
     this.currentChat$.next(null);
     this.loading$.next(true);
-    this.chatService.getChat(id).subscribe({
+    
+    // Улучшено: добавлен takeUntil для управления подписками
+    this.chatService.getChat(id).pipe(
+      takeUntil(this.destroy$),
+      finalize(() => {
+        this.loading$.next(false);
+      })
+    ).subscribe({
       next: (chat) => {
         this.currentChat$.next(chat);
         this.updateConversation(chat);
       },
       error: (error) => {
-        this.error$.next(error.message);
-      },
-      complete: () => {
-        this.loading$.next(false);
+        this.error$.next(error.message || 'Failed to load chat');
       }
     });
   }
@@ -73,26 +83,35 @@ export class AppState {
   public askQuestion(id: number, question: string): void {
     this.error$.next(null);
     this.askingQuestion$.next(true);
-    this.chatService.askQuestion(id, question).subscribe({
+    
+    // Улучшено: добавлен takeUntil для управления подписками и finalize для состояния
+    this.chatService.askQuestion(id, question).pipe(
+      takeUntil(this.destroy$),
+      finalize(() => {
+        this.askingQuestion$.next(false); // Всегда сбрасываем состояние загрузки
+      })
+    ).subscribe({
       next: (answer: string) => {
+        const currentChat = this.currentChat$.value;
+        if (!currentChat) {
+          this.error$.next('No active chat found');
+          return;
+        }
 
+        // Улучшено: обновляем чат с новым ответом
         const withAnswer = {
-          ...this.currentChat$.value,
+          ...currentChat,
           conversation: {
-            ...this.currentChat$.value?.conversation,
+            ...currentChat.conversation,
             [question]: answer
           }
-        }
+        };
 
         this.currentChat$.next(withAnswer as Chat);
         this.updateConversation(withAnswer as Chat);
-        this.error$.next(null);
       },
       error: (error) => {
-        this.error$.next(error.message);
-      },
-      complete: () => {
-        this.askingQuestion$.next(false);
+        this.error$.next(error.message || 'Failed to get answer');
       }
     });
   }
@@ -110,16 +129,26 @@ export class AppState {
     };
 
     this.loading$.next(true);
-    this.chatService.createChat(newChat).subscribe({
+    
+    // Улучшено: добавлен takeUntil для управления подписками
+    this.chatService.createChat(newChat).pipe(
+      takeUntil(this.destroy$),
+      finalize(() => {
+        this.loading$.next(false);
+      })
+    ).subscribe({
       next: (chatId) => {
         this.router.navigate(['/chat', chatId]);
       },
       error: (error) => {
-        this.error$.next(error.message);
-      },
-      complete: () => {
-        this.loading$.next(false);
+        this.error$.next(error.message || 'Failed to create chat');
       }
     });
+  }
+
+  // Улучшено: добавлен ngOnDestroy для очистки ресурсов и предотвращения утечек памяти
+  public ngOnDestroy(): void {
+    this.destroy$.next();
+    this.destroy$.complete();
   }
 }
